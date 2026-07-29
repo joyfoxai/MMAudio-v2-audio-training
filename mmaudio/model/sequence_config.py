@@ -44,6 +44,14 @@ class SequenceConfig:
 CONFIG_16K = SequenceConfig(duration=8.0, sampling_rate=16000, spectrogram_frame_rate=256)
 CONFIG_44K = SequenceConfig(duration=8.0, sampling_rate=44100, spectrogram_frame_rate=512)
 
+
+def get_sequence_config_for_model(model_name: str) -> SequenceConfig:
+    if '_16k' in model_name:
+        return CONFIG_16K
+    if '_44k' in model_name:
+        return CONFIG_44K
+    raise ValueError(f'Unknown model: {model_name}')
+
 if __name__ == '__main__':
     assert CONFIG_16K.latent_seq_len == 250
     assert CONFIG_16K.clip_seq_len == 64

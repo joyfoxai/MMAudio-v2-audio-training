@@ -43,11 +43,13 @@ def load_audio_data(cfg: DictConfig, data_cfg: DictConfig) -> Dataset:
 
 
 def setup_training_datasets(cfg: DictConfig) -> tuple[Dataset, DistributedSampler, DataLoader]:
-    if cfg.mini_train:
+    if cfg.audio_only_train:
+        dataset = load_audio_data(cfg, cfg.data.PetAudio)
+    elif cfg.mini_train:
         vgg = load_vgg_data(cfg, cfg.data.ExtractedVGG_val)
         audiocaps = load_audio_data(cfg, cfg.data.AudioCaps)
         dataset = MultiModalDataset([vgg], [audiocaps])
-    if cfg.example_train:
+    elif cfg.example_train:
         video = load_vgg_data(cfg, cfg.data.Example_video)
         audio = load_audio_data(cfg, cfg.data.Example_audio)
         dataset = MultiModalDataset([video], [audio])
@@ -92,7 +94,9 @@ def setup_test_datasets(cfg):
 
 
 def setup_val_datasets(cfg: DictConfig) -> tuple[Dataset, DataLoader, DataLoader]:
-    if cfg.example_train:
+    if cfg.audio_only_train:
+        dataset = load_audio_data(cfg, cfg.data.PetAudio)
+    elif cfg.example_train:
         dataset = load_vgg_data(cfg, cfg.data.Example_video)
     else:
         dataset = load_vgg_data(cfg, cfg.data.ExtractedVGG_val)

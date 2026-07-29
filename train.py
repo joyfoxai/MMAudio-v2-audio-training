@@ -14,7 +14,7 @@ from omegaconf import DictConfig, open_dict
 from torch.distributed.elastic.multiprocessing.errors import record
 
 from mmaudio.data.data_setup import setup_training_datasets, setup_val_datasets
-from mmaudio.model.sequence_config import CONFIG_16K, CONFIG_44K
+from mmaudio.model.sequence_config import get_sequence_config_for_model
 from mmaudio.runner import Runner
 from mmaudio.sample import sample
 from mmaudio.utils.dist_utils import info_if_rank_zero, local_rank, world_size
@@ -33,6 +33,11 @@ def distributed_setup():
     return local_rank, world_size
 
 
+def has_ema_checkpoints(checkpoint_folder: str | Path) -> bool:
+    checkpoint_folder = Path(checkpoint_folder)
+    return checkpoint_folder.exists() and any(checkpoint_folder.iterdir())
+
+
 @record
 @hydra.main(version_base='1.3.2', config_path='config', config_name='train_config.yaml')
 def train(cfg: DictConfig):
@@ -44,15 +49,11 @@ def train(cfg: DictConfig):
     run_dir = HydraConfig.get().run.dir
 
     # compose early such that it does not rely on future hard disk reading
-    eval_cfg = compose('eval_config', overrides=[f'exp_id={cfg.exp_id}'])
+    should_run_eval = cfg.run_eval and not cfg.audio_only_train
+    eval_cfg = compose('eval_config', overrides=[f'exp_id={cfg.exp_id}']) if should_run_eval else None
 
     # patch data dim
-    if cfg.model.endswith('16k'):
-        seq_cfg = CONFIG_16K
-    elif cfg.model.endswith('44k'):
-        seq_cfg = CONFIG_44K
-    else:
-        raise ValueError(f'Unknown model: {cfg.model}')
+    seq_cfg = get_sequence_config_for_model(cfg.model)
     with open_dict(cfg):
         cfg.data_dim.latent_seq_len = seq_cfg.latent_seq_len
         cfg.data_dim.clip_seq_len = seq_cfg.clip_seq_len
@@ -91,7 +92,9 @@ def train(cfg: DictConfig):
 
     val_dataset, val_loader, eval_loader = setup_val_datasets(cfg)
     info_if_rank_zero(log, f'Number of val samples: {len(val_dataset)}')
-    val_cfg = cfg.data.ExtractedVGG_val
+    val_cfg = cfg.data.PetAudio if cfg.audio_only_train else cfg.data.ExtractedVGG_val
+    if cfg.audio_only_train and cfg.run_eval:
+        info_if_rank_zero(log, 'Skipping generated-audio evaluation in audio-only training mode.')
 
     # compute and set mean and std
     latent_mean, latent_std = dataset.compute_latent_stats()
@@ -121,7 +124,7 @@ def train(cfg: DictConfig):
             curr_iter = 0
             if cfg['weights'] is not None:
                 info_if_rank_zero(log, 'Loading weights from the disk')
-                trainer.load_weights(cfg['weights'])
+                trainer.load_weights(cfg['weights'], preserve_latent_stats=cfg.audio_only_train)
                 cfg['weights'] = None
 
     # determine max epoch
@@ -155,7 +158,7 @@ def train(cfg: DictConfig):
                     trainer.val_integrator.finalize('val', curr_iter, ignore_timer=True)
                     trainer.rng.graphsafe_set_state(train_rng_snapshot)
 
-                if (curr_iter + 1) % cfg.eval_interval == 0:
+                if should_run_eval and (curr_iter + 1) % cfg.eval_interval == 0:
                     save_eval = (curr_iter + 1) % cfg.save_eval_interval == 0
                     train_rng_snapshot = trainer.rng.graphsafe_get_state()
                     trainer.rng.graphsafe_set_state(eval_rng_clone)
@@ -187,17 +190,20 @@ def train(cfg: DictConfig):
     torch.cuda.empty_cache()
 
     # Synthesize EMA
-    if local_rank == 0:
+    if local_rank == 0 and has_ema_checkpoints(cfg.ema.checkpoint_folder):
         log.info(f'Synthesizing EMA with sigma={cfg.ema.default_output_sigma}')
         ema_sigma = cfg.ema.default_output_sigma
         state_dict = synthesize_ema(cfg, ema_sigma, step=None)
         save_dir = Path(run_dir) / f'{cfg.exp_id}_ema_final.pth'
         torch.save(state_dict, save_dir)
         log.info(f'Synthesized EMA saved to {save_dir}!')
+    elif local_rank == 0:
+        log.info('Skipping EMA synthesis because no EMA checkpoints were saved.')
     distributed.barrier()
 
-    log.info(f'Evaluation: {eval_cfg}')
-    sample(eval_cfg)
+    if should_run_eval:
+        log.info(f'Evaluation: {eval_cfg}')
+        sample(eval_cfg)
 
     # clean-up
     log.complete()

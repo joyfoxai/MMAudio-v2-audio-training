@@ -60,6 +60,10 @@ Clotho:
   tsv: ../data/v1-16-memmap/clotho.tsv
   memmap_dir: ../data/v1-16-memmap/clotho
 
+PetAudio:
+  tsv: ../data/pet-audio/pet-audio.tsv
+  memmap_dir: ../data/pet-audio/pet-audio
+
 Example_video:
   tsv: ./training/example_output/memmap/vgg-example.tsv
   memmap_dir: ./training/example_output/memmap/vgg-example

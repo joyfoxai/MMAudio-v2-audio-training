@@ -146,6 +146,84 @@ We believe all of these three limitations can be addressed with more high-qualit
 
 See [TRAINING.md](docs/TRAINING.md).
 
+### Audio-only v2 fine-tuning
+
+This fork adds an audio-only fine-tuning path for audio-text datasets and fixes training
+configuration selection for model names such as `large_44k_v2`.
+
+Expected dataset layout:
+
+```text
+datasets/my_audio_text/
+├── example_001.wav
+├── example_001.txt
+├── nested/example_002.mp3
+└── nested/example_002.txt
+```
+
+Each audio file must have a same-name `.txt` caption file. Nested folders are supported.
+The preparation script converts supported audio files to mono, resamples them, loops or
+trims them to a fixed duration, and writes `captions.tsv`.
+
+Prepare 44.1 kHz audio and captions:
+
+```bash
+python training/prepare_audio_text_dataset.py \
+  --input_root datasets/my_audio_text \
+  --output_audio_dir datasets/prepared_my_audio/audio \
+  --captions_tsv datasets/prepared_my_audio/captions.tsv \
+  --target_seconds 8.2 \
+  --sample_rate 44100
+```
+
+Create the clips file:
+
+```bash
+python training/partition_clips.py \
+  --data_dir datasets/prepared_my_audio/audio \
+  --output_dir datasets/prepared_my_audio/clips.tsv
+```
+
+Extract 44 kHz audio-text latents:
+
+```bash
+torchrun --standalone --nproc_per_node=1 training/extract_audio_training_latents.py \
+  --mode 44k \
+  --data_dir datasets/prepared_my_audio/audio \
+  --captions_tsv datasets/prepared_my_audio/captions.tsv \
+  --clips_tsv datasets/prepared_my_audio/clips.tsv \
+  --latent_dir datasets/prepared_my_audio/latents_tmp \
+  --output_dir datasets/prepared_my_audio/memmap/my-audio \
+  --batch_size 32 \
+  --num_workers 8
+```
+
+Fine-tune `large_44k_v2`:
+
+```bash
+torchrun --standalone --nproc_per_node=1 train.py \
+  exp_id=my_audio_large44k_v2_ft \
+  model=large_44k_v2 \
+  audio_only_train=True \
+  data.PetAudio.tsv=datasets/prepared_my_audio/memmap/my-audio.tsv \
+  data.PetAudio.memmap_dir=datasets/prepared_my_audio/memmap/my-audio \
+  weights=./weights/mmaudio_large_44k_v2.pth \
+  compile=False \
+  batch_size=4 \
+  eval_batch_size=4 \
+  num_workers=4 \
+  num_iterations=18000 \
+  val_interval=1000 \
+  save_checkpoint_interval=3000 \
+  save_weights_interval=3000 \
+  ema.checkpoint_every=1000
+```
+
+The final network weights are written under `output/<exp_id>/`. The `*_last.pth`
+file is the final raw network state, and `*_ema_final.pth` is the synthesized EMA
+network state when EMA checkpoints are available. Do not commit local datasets,
+downloaded model weights, extracted latents, or training outputs.
+
 ## Evaluation
 
 See [EVAL.md](docs/EVAL.md).

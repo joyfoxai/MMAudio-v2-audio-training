@@ -339,7 +339,7 @@ class MMAudio(nn.Module):
             return (cfg_strength * self.predict_flow(latent, t, conditions) +
                     (1 - cfg_strength) * self.predict_flow(latent, t, empty_conditions))
 
-    def load_weights(self, src_dict) -> None:
+    def load_weights(self, src_dict, *, preserve_latent_stats: bool = False) -> None:
         if 't_embed.freqs' in src_dict:
             del src_dict['t_embed.freqs']
         if 'latent_rot' in src_dict:
@@ -347,7 +347,17 @@ class MMAudio(nn.Module):
         if 'clip_rot' in src_dict:
             del src_dict['clip_rot']
 
-        self.load_state_dict(src_dict, strict=True)
+        if preserve_latent_stats:
+            removed_keys = set()
+            for key in ('latent_mean', 'latent_std'):
+                if key in src_dict:
+                    del src_dict[key]
+                    removed_keys.add(key)
+            result = self.load_state_dict(src_dict, strict=False)
+            assert set(result.missing_keys) == removed_keys
+            assert len(result.unexpected_keys) == 0
+        else:
+            self.load_state_dict(src_dict, strict=True)
 
     @property
     def device(self) -> torch.device:

@@ -9,15 +9,13 @@ from typing import Optional, Union
 import torch
 import torch.distributed
 import torch.optim as optim
-from av_bench.evaluate import evaluate
-from av_bench.extract import extract
 from nitrous_ema import PostHocEMA
 from omegaconf import DictConfig
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from mmaudio.model.flow_matching import FlowMatching
 from mmaudio.model.networks import get_my_mmaudio
-from mmaudio.model.sequence_config import CONFIG_16K, CONFIG_44K
+from mmaudio.model.sequence_config import get_sequence_config_for_model
 from mmaudio.model.utils.features_utils import FeaturesUtils
 from mmaudio.model.utils.parameter_groups import get_parameter_groups
 from mmaudio.model.utils.sample_utils import log_normal_sample
@@ -43,14 +41,8 @@ class Runner:
         self.for_training = for_training
         self.cfg = cfg
 
-        if cfg.model.endswith('16k'):
-            self.seq_cfg = CONFIG_16K
-            mode = '16k'
-        elif cfg.model.endswith('44k'):
-            self.seq_cfg = CONFIG_44K
-            mode = '44k'
-        else:
-            raise ValueError(f'Unknown model: {cfg.model}')
+        self.seq_cfg = get_sequence_config_for_model(cfg.model)
+        mode = '16k' if self.seq_cfg.sampling_rate == 16000 else '44k'
 
         self.sample_rate = self.seq_cfg.sampling_rate
         self.duration_sec = self.seq_cfg.duration
@@ -473,6 +465,9 @@ class Runner:
 
     @torch.inference_mode()
     def eval(self, audio_dir: Path, it: int, data_cfg: DictConfig) -> dict[str, float]:
+        from av_bench.evaluate import evaluate
+        from av_bench.extract import extract
+
         with torch.amp.autocast('cuda', enabled=False):
             if local_rank == 0:
                 extract(audio_path=audio_dir,
@@ -584,17 +579,17 @@ class Runner:
 
         return it
 
-    def load_weights_in_memory(self, src_dict):
-        self.network.module.load_weights(src_dict)
+    def load_weights_in_memory(self, src_dict, *, preserve_latent_stats: bool = False):
+        self.network.module.load_weights(src_dict, preserve_latent_stats=preserve_latent_stats)
         self.log.info('Network weights loaded from memory.')
 
-    def load_weights(self, path):
+    def load_weights(self, path, *, preserve_latent_stats: bool = False):
         # This method loads only the network weight and should be used to load a pretrained model
         map_location = 'cuda:%d' % local_rank
         src_dict = torch.load(path, map_location={'cuda:0': map_location}, weights_only=True)
 
         self.log.info(f'Importing network weights from {path}...')
-        self.load_weights_in_memory(src_dict)
+        self.load_weights_in_memory(src_dict, preserve_latent_stats=preserve_latent_stats)
 
     def weights(self):
         return self.network.module.state_dict()

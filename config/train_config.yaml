@@ -14,6 +14,8 @@ ema:
 
 mini_train: False
 example_train: False
+audio_only_train: False
+run_eval: True
 enable_grad_scaler: False
 vgg_oversample_rate: 5
 

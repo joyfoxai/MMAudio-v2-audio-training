@@ -1,6 +1,7 @@
 import logging
 import os
 from argparse import ArgumentParser
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -25,24 +26,32 @@ log = logging.getLogger()
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
-# 16k
-SAMPLE_RATE = 16_000
-NUM_SAMPLES = 16_000 * 8
-tod_vae_ckpt = './ext_weights/v1-16.pth'
-bigvgan_vocoder_ckpt = './ext_weights/best_netG.pt'
-mode = '16k'
 
-# 44k
-"""
-NOTE: 352800 (8*44100) is not divisible by (STFT hop size * VAE downsampling ratio) which is 1024.
-353280 is the next integer divisible by 1024.
-"""
+@dataclass(frozen=True)
+class ExtractionConfig:
+    sample_rate: int
+    num_samples: int
+    vae_ckpt: str
+    vocoder_ckpt: str | None
+    mode: str
 
-# SAMPLE_RATE = 44100
-# NUM_SAMPLES = 353280
-# tod_vae_ckpt = './ext_weights/v1-44.pth'
-# bigvgan_vocoder_ckpt = None
-# mode = '44k'
+
+def get_extraction_config(mode: str) -> ExtractionConfig:
+    if mode == '16k':
+        return ExtractionConfig(sample_rate=16_000,
+                                num_samples=16_000 * 8,
+                                vae_ckpt='./ext_weights/v1-16.pth',
+                                vocoder_ckpt='./ext_weights/best_netG.pt',
+                                mode='16k')
+    if mode == '44k':
+        # 352800 (8*44100) is not divisible by STFT hop size * VAE downsampling ratio.
+        # 353280 is the next integer divisible by 1024.
+        return ExtractionConfig(sample_rate=44_100,
+                                num_samples=353_280,
+                                vae_ckpt='./ext_weights/v1-44.pth',
+                                vocoder_ckpt=None,
+                                mode='44k')
+    raise ValueError(f'Unknown extraction mode: {mode}')
 
 
 def distributed_setup():
@@ -53,8 +62,6 @@ def distributed_setup():
 
 @torch.inference_mode()
 def main():
-    distributed_setup()
-
     parser = ArgumentParser()
     parser.add_argument('--data_dir', type=Path, default='./training/example_audios/')
     parser.add_argument('--captions_tsv', type=Path, default='./training/example_audio.tsv')
@@ -65,15 +72,19 @@ def main():
     parser.add_argument('--output_dir',
                         type=Path,
                         default='./training/example_output/memmap/audio-example')
+    parser.add_argument('--mode', choices=['16k', '44k'], default='16k')
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--num_workers', type=int, default=8)
     args = parser.parse_args()
+
+    distributed_setup()
 
     data_dir = args.data_dir
     captions_tsv = args.captions_tsv
     clips_tsv = args.clips_tsv
     latent_dir = args.latent_dir
     output_dir = args.output_dir
+    extraction_cfg = get_extraction_config(args.mode)
     batch_size = args.batch_size
     num_workers = args.num_workers
 
@@ -95,16 +106,16 @@ def main():
 
     clip_model.encode_text = new_encode_text.__get__(clip_model)
 
-    tod = AutoEncoderModule(vae_ckpt_path=tod_vae_ckpt,
-                            vocoder_ckpt_path=bigvgan_vocoder_ckpt,
-                            mode=mode).eval().cuda()
-    mel_converter = get_mel_converter(mode).eval().cuda()
+    tod = AutoEncoderModule(vae_ckpt_path=extraction_cfg.vae_ckpt,
+                            vocoder_ckpt_path=extraction_cfg.vocoder_ckpt,
+                            mode=extraction_cfg.mode).eval().cuda()
+    mel_converter = get_mel_converter(extraction_cfg.mode).eval().cuda()
 
     dataset = WavTextClipsDataset(data_dir,
                                   captions_tsv=captions_tsv,
                                   clips_tsv=clips_tsv,
-                                  sample_rate=SAMPLE_RATE,
-                                  num_samples=NUM_SAMPLES,
+                                  sample_rate=extraction_cfg.sample_rate,
+                                  num_samples=extraction_cfg.num_samples,
                                   normalize_audio=True,
                                   reject_silent=True
     )
